@@ -5,7 +5,7 @@
 
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-2.7.1-green)](https://github.com/prajadiputra/Meboya/releases)
+[![Version](https://img.shields.io/badge/version-2.8.0-green)](https://github.com/prajadiputra/Meboya/releases)
 
 ---
 
@@ -119,14 +119,16 @@ hermes gateway restart
 Expected output:
 
 ```
-Meboya v2.6.3
+Meboya v2.8.0
   Enabled: True
   Mode: auto
-  Depth: 3 (1=goal, 2=hats, 3=deep+reason_deeper)
+  Depth: 3 (1=concise, 2=hats, 3=hats+reason_deeper)
   Hats: ON
   Show: ON
   Critical: ON
-  Mnemosyne: Y
+  Memory Backend: hindsight
+    Hindsight: Y
+    Mnemosyne: N
   MC iters: 10,000
   Max recursion: 3
   reason_deeper: 0 calls, 0 ignored
@@ -446,6 +448,9 @@ Meboya ports DOGA's reasoning architecture (show/hide via `transform_llm_output`
 | Hide still shows hats | Update to v2.6.3+ (fallback strip from [DECISION]) |
 | Model got `tools[X].function.function` 400 error | Update to v2.6.1+ (schema double-wrap fix) |
 | `reason_deeper` not working | Check depth ≥ 3, hard-break off |
+| `Memory Backend: none` in `/meboya status` | No usable backend. Hindsight: check `api_key` in `$HERMES_HOME/hindsight/config.json`. Mnemosyne: `pip install mnemosyne-memory` |
+| `Hindsight: N` though Hermes uses Hindsight | `hindsight_client` missing from the runtime env — run `hermes plugins install hindsight --enable`, or check `hermes --print-runtime-command` |
+| `/meboya recall` empty but memory has data | `_recall` uses `budget="mid"`; try a more specific query. If still empty, check the bank id in config matches the one Hermes writes to |
 | Trace vanished after update | Run `git checkout -- . && git pull` in plugin dir |
 | Gateway 400 via LimitRouter + Qwen | Not Meboya — 9router v0.5.40 injects `enable_thinking`. Workaround: remove Qwen from 9router combo. See [issue #2752](https://github.com/decolua/9router/issues/2752). |
 | Prompt "replace built-in tools" | `plugin.yaml` is clean — answer `n` (not needed) |
@@ -473,5 +478,42 @@ MIT
 - **[DOGA](https://github.com/0z1-ghb/doga-hermes)** (0z1-ghb) — original thinking layer plugin and architecture reference
 - **[Socratic](https://github.com/m4vic/socratic)** (m4vic) — 697-question senior-engineer question bank, MIT — source of the Socratic enhancement
 - **Six Thinking Hats** (Edward de Bono, 1985)
-- **[Mnemosyne](https://github.com/mnemosyne-oss/mnemosyne)** — memory layer for AI agents
+- **[Hindsight](https://hindsight.vectorize.io)** — memory server for AI agents
+- **[Mnemosyne](https://github.com/mnemosyne-oss/mnemosyne)** — memory layer for AI agents (legacy backend)
 - **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** — the platform
+
+---
+
+## Changelog
+
+### v2.8.0 — Multi-Memory Backend Support
+
+- **Auto-detect** the active Hermes memory provider at plugin load: Hindsight → Mnemosyne → none
+- `_remember()` / `_recall()` try Hindsight first, fall back to Mnemosyne per call
+- Hindsight config read from `$HERMES_HOME/hindsight/config.json`, then `~/.hindsight/config.json`
+- Redacted `api_key` placeholders (`«redacted:...`) are ignored — falls through to the next backend
+- Runtime memory errors degrade silently; a turn never fails because memory is down
+- `/meboya status` shows `Memory Backend` + per-backend availability
+- `/meboya memory` shows the active backend name
+- `/meboya recall` works with either backend
+- Retain metadata coerced to `dict[str,str]` (Hindsight API requirement)
+
+### v2.7.9 — lazy Mnemosyne connect fix
+
+- Connect to Mnemosyne on first use, not at import time (the core only lands on `sys.path` after the memory provider activates)
+- Retry until success, no failure latch — self-heals
+
+### v2.7.8 — platform-aware auto-hide
+
+- Hats panel auto-hidden on messaging/cron/subagent surfaces; reasoning still runs
+- `/meboya show` forces the panel back on anywhere
+
+### v2.7.6 — socratic telemetry false-negative fix
+
+- Contract detection reads pre-strip text
+
+### v2.7.5 — parallel-review fixes
+
+- Seven findings from parallel review
+
+Full history: <https://github.com/prajadiputra/Meboya/releases>
