@@ -126,9 +126,7 @@ Meboya v2.8.0
   Hats: ON
   Show: ON
   Critical: ON
-  Memory Backend: hindsight
-    Hindsight: Y
-    Mnemosyne: N
+  Memory: hindsight
   MC iters: 10,000
   Max recursion: 3
   reason_deeper: 0 calls, 0 ignored
