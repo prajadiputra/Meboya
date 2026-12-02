@@ -5,31 +5,150 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# ── Memory Backend Detection ──
+# Priority: Hindsight (active provider) > Mnemosyne > None
+# Auto-detect active memory provider from Hermes config
+
+HINDSIGHT_AVAILABLE = False
+HINDSIGHT_CLIENT = None
+HINDSIGHT_BANK = "hermes"
+
+MNEMOSYNE_AVAILABLE = False
 _mnemosyne = None
-def _connect():
-    # Lazy: the 'mnemosyne' core only lands on sys.path when the memory
-    # provider activates (which runs AFTER plugin discovery), so an
-    # import-time probe is always False. Connect on first use instead;
-    # retry until success (no failure latch) so it self-heals.
-    global _mnemosyne
-    if _mnemosyne is not None: return _mnemosyne
+
+def _init_hindsight():
+    """Initialize Hindsight client from ~/.hermes/hindsight/config.json"""
+    global HINDSIGHT_AVAILABLE, HINDSIGHT_CLIENT, HINDSIGHT_BANK
+    try:
+        from hindsight_client import Hindsight
+        import json as json_mod
+        from pathlib import Path
+        
+        # Try to load config from multiple locations
+        config_paths = [
+            Path(os.environ.get('HERMES_HOME', os.path.expanduser('~/.hermes'))) / "hindsight" / "config.json",
+            Path.home() / ".hindsight" / "config.json",
+        ]
+        
+        cfg = {}
+        for config_path in config_paths:
+            if config_path.exists():
+                try:
+                    with open(config_path, encoding="utf-8") as f:
+                        cfg = json_mod.load(f)
+                    break
+                except Exception:
+                    continue
+        
+        api_url = cfg.get("api_url", "https://mem.gtnk.my.id")
+        api_key = cfg.get("api_key", "")
+        bank = cfg.get("bank_id", "hermes")
+        HINDSIGHT_BANK = bank
+        
+        # Only create client if we have a real API key (not a redacted placeholder)
+        if api_key and not api_key.startswith("«redacted:"):
+            HINDSIGHT_CLIENT = Hindsight(
+                base_url=api_url,
+                api_key=api_key,
+                timeout=cfg.get("timeout", 180)
+            )
+            HINDSIGHT_AVAILABLE = True
+            logger.info("meboya: Hindsight client initialized (bank=%s)", bank)
+        else:
+            logger.debug("meboya: Hindsight config found but no valid api_key")
+    except ImportError:
+        logger.debug("meboya: hindsight_client not installed")
+    except Exception as e:
+        logger.debug("meboya: Hindsight init error: %s", e)
+
+def _init_mnemosyne():
+    """Initialize Mnemosyne client"""
+    global MNEMOSYNE_AVAILABLE, _mnemosyne
     try:
         from mnemosyne import Mnemosyne
         _mnemosyne = Mnemosyne()
+        MNEMOSYNE_AVAILABLE = True
         logger.info("meboya: Mnemosyne connected")
     except Exception:
         pass
-    return _mnemosyne
+
+# Initialize memory backends
+_init_hindsight()
+_init_mnemosyne()
+
+# ── Memory Functions (Multi-backend) ──
+
+def _get_active_memory_name():
+    """Return name of active memory backend"""
+    if HINDSIGHT_AVAILABLE:
+        return "hindsight"
+    if MNEMOSYNE_AVAILABLE:
+        return "mnemosyne"
+    return "none"
 
 def _remember(c, im=0.7, s="meboya", md=None):
-    if not _connect(): return None
-    try: return _mnemosyne.remember(content=c, importance=im, source=s, metadata=md or {})
-    except Exception as e: logger.debug("meboya: remember:%s",e); return None
+    """Store to active memory backend. Priority: Hindsight > Mnemosyne"""
+    # Try Hindsight first
+    if HINDSIGHT_AVAILABLE and HINDSIGHT_CLIENT:
+        try:
+            meta = {str(k): str(v) for k, v in (md or {}).items()}  # API wants dict[str,str]
+            result = HINDSIGHT_CLIENT.retain(
+                content=c,
+                bank_id=HINDSIGHT_BANK,
+                metadata=meta,
+                tags=[s] if isinstance(s, str) else list(s) if s else []
+            )
+            logger.debug("meboya: Hindsight retain successful")
+            return result
+        except Exception as e:
+            logger.debug("meboya: Hindsight retain failed: %s", e)
+    
+    # Fallback to Mnemosyne
+    if MNEMOSYNE_AVAILABLE:
+        try:
+            return _mnemosyne.remember(content=c, importance=im, source=s, metadata=md or {})
+        except Exception as e:
+            logger.debug("meboya: Mnemosyne remember failed: %s", e)
+    
+    # No backend available
+    return None
 
 def _recall(q, k=3):
-    if not _connect(): return []
-    try: return _mnemosyne.recall(q, top_k=k) or []
-    except Exception: return []
+    """Recall from active memory backend. Priority: Hindsight > Mnemosyne"""
+    # Try Hindsight first
+    if HINDSIGHT_AVAILABLE and HINDSIGHT_CLIENT:
+        try:
+            result = HINDSIGHT_CLIENT.recall(
+                query=q,
+                bank_id=HINDSIGHT_BANK,
+                budget="mid",
+                max_tokens=2000
+            )
+            if result and hasattr(result, 'results'):
+                # Convert to Mnemosyne-compatible format for backward compatibility
+                return [
+                    {
+                        "content": r.text,
+                        "metadata": r.metadata or {},
+                        "score": getattr(r, 'score', 0)
+                    }
+                    for r in (result.results or [])[:k]
+                ]
+            return []
+        except Exception as e:
+            logger.debug("meboya: Hindsight recall failed: %s", e)
+    
+    # Fallback to Mnemosyne
+    if MNEMOSYNE_AVAILABLE:
+        try:
+            results = _mnemosyne.recall(q, top_k=k) or []
+            return results
+        except Exception as e:
+            logger.debug("meboya: Mnemosyne recall failed: %s", e)
+    
+    # No backend available
+    return []
+
 
 def _detect_complexity(t):
     l=sum(k in t.lower() for k in("simple","trivial","what is","who is","define"))
@@ -195,7 +314,7 @@ def _is_hats_surface(platform=""):
 # ── STATE ──
 class _State:
     enabled=True; depth=3; last_msg=""; complexity="medium"; critical=True
-    hats_enabled=True; auto_depth=True; max_recursion=3; show_mode=True
+    hats_enabled=True; auto_depth=True; max_recursion=3; show_mode=False
     rd_calls=0; rd_ignored=0; hard_break=False; mc_iters=10000
     soc_triggered=0; soc_contract=0; soc_tokens_in=0
     last_raw_response=""
@@ -262,7 +381,7 @@ def _on_pre_llm_call(user_message="", is_first_turn=False, **_):
     if depth >= 3:
         injection += ("\n(You have the reason_deeper tool available — use it for self-critique "
                       "when the decision carries real risk.)")
-    # Mnemosyne recall goes to system context, NOT user message injection
+    # Memory recall goes to system context, NOT user message injection
     # (prevents PAST: text leaking into [DECISION] Action field)
     soc = _socratic_injection(user_message)
     if soc:
@@ -357,14 +476,17 @@ def _cmd(a="", **_):
     if a=="off": _state.enabled=False; return "OFF"
     if a=="status":
         mode = "auto" if _state.auto_depth else "manual"
-        return (f"Meboya v2.7.9\n"
+        memory_backend = _get_active_memory_name()
+        return (f"Meboya v2.8.0\n"
                 f"  Enabled: {_state.enabled}\n"
                 f"  Mode: {mode}\n"
                 f"  Depth: {_state.depth} (1=concise, 2=hats, 3=hats+reason_deeper)\n"
                 f"  Hats: {'ON' if _state.hats_enabled else 'OFF'}\n"
                 f"  Show: {'ON' if _state.show_mode else 'OFF (panel hidden)'}\n"
                 f"  Critical: {'ON' if _state.critical else 'OFF'}\n"
-                f"  Mnemosyne: {'Y' if _connect() else 'N'}\n"
+                f"  Memory Backend: {memory_backend}\n"
+                f"    Hindsight: {'Y' if HINDSIGHT_AVAILABLE else 'N'}\n"
+                f"    Mnemosyne: {'Y' if MNEMOSYNE_AVAILABLE else 'N'}\n"
                 f"  MC iters: {_state.mc_iters:,}\n"
                 f"  Max recursion: {_state.max_recursion}\n"
                 f"  reason_deeper: {_state.rd_calls} calls, {_state.rd_ignored} ignored\n"
@@ -405,13 +527,15 @@ def _cmd(a="", **_):
             return ("Socratic enhancement: on|off  "
                     f"(currently {'ON' if SOCRATIC_ENABLED else 'OFF'})")
         return "socratic: on|off"
-    if a=="memory on": return "memory: controlled via config.yaml"
-    if a=="memory off": return "memory: disabled via config.yaml"
+    if a=="memory on": return "memory: auto-detected from Hermes config"
+    if a=="memory off": return "memory: auto-detected from Hermes config"
     if a=="reset": _state.rd_calls=_state.rd_ignored=0; _state.hard_break=False; return "reset"
     if a=="recall":
-        if not _connect(): return "No Mnemosyne"
         e=_recall(_state.last_msg or "recent",3)
-        return "Past:\n"+"\n".join(f"[{x.get('metadata',{}).get('goal_type','?')}] {x.get('content','')[:80]}" for x in e) if e else "empty"
+        return "Past:\n"+"\n".join(f"[{x.get('metadata',{}).get('goal_type',x.get('source','?'))}] {x.get('content','')[:80]}" for x in e) if e else "empty"
+    if a=="memory":
+        backend = _get_active_memory_name()
+        return f"Active memory backend: {backend}"
     return "meboya: on|off|status|auto|manual|depth|hats|show|hide|critical|memory|max_recursion|mc|socratic|hard-break|reset|recall"
 
 def register(ctx):
@@ -431,4 +555,4 @@ def register(ctx):
             level=a.get("level",2), focus=a.get("focus","black hat"),
             scenarios=a.get("scenarios",None)))
     ctx.register_command(name="meboya", handler=_cmd, description="Configure Meboya")
-    logger.info("meboya v2.7.9 loaded (DOGA-style + socratic enhancement)")
+    logger.info("meboya v2.8.0 loaded (DOGA-style + socratic enhancement + multi-memory backend)")
