@@ -413,7 +413,7 @@ Check what's live:
 
 ```json
 {
-  "api_url": "https://mem.gtnk.my.id",
+  "api_url": "https://your-hindsight-endpoint.example.com",
   "api_key": "...",
   "bank_id": "hermes",
   "timeout": 180

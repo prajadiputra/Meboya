@@ -40,7 +40,7 @@ def _init_hindsight():
                 except Exception:
                     continue
         
-        api_url = cfg.get("api_url", "https://mem.gtnk.my.id")
+        api_url = cfg.get("api_url", "https://your-hindsight-endpoint.example.com")
         api_key = cfg.get("api_key", "")
         bank = cfg.get("bank_id", "hermes")
         HINDSIGHT_BANK = bank
